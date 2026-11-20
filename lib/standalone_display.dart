@@ -476,63 +476,132 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
   }
 
   Widget _agentCard(Map agent, bool fresh) {
+    final name =
+        (agent['name'] ?? agent['title'] ?? agent['id'] ?? 'Untitled chat')
+            .toString();
+    final detail = agent['detail']?.toString().trim() ?? '';
     final attention =
         agent['status'] == 'needs_attention' || agent['status'] == 'error';
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
+    final status = switch (agent['status']) {
+      'running' || 'working' => 'Running',
+      'needs_attention' => 'Needs attention',
+      'error' => 'Error',
+      'idle' => 'Idle',
+      'completed' => 'Completed',
+      'stopped' => 'Stopped',
+      _ => 'Unknown',
+    };
+    final statusLabel = fresh ? status : 'Last seen: $status';
+    final source = switch (agent['source']) {
+      'codex' => 'Codex',
+      't3code' => 'T3 Code',
+      _ => widget.bridge.sourceLabel,
+    };
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
         color: panel,
-        border: Border.all(
-          color: attention ? Colors.amber : const Color(0xff355a91),
-        ),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          Icon(
-            attention ? Icons.notification_important_outlined : Icons.code,
-            color: attention ? Colors.amber : cyan,
+        shape: RoundedRectangleBorder(
+          side: BorderSide(
+            color: attention ? Colors.amber : const Color(0xff355a91),
           ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _showAgentDetails(name, source, statusLabel, detail),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
               children: [
-                Text(
-                  (agent['name'] ??
-                          agent['title'] ??
-                          agent['id'] ??
-                          'Untitled chat')
-                      .toString(),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w600,
+                Icon(
+                  attention
+                      ? Icons.notification_important_outlined
+                      : Icons.code,
+                  color: attention ? Colors.amber : cyan,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      if (detail.isNotEmpty)
+                        Text(
+                          detail,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: muted, fontSize: 12),
+                        ),
+                    ],
                   ),
                 ),
-                Text(
-                  (agent['detail'] ?? agent['status'] ?? 'Unknown').toString(),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: muted, fontSize: 12),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    statusLabel,
+                    style: TextStyle(
+                      color: fresh ? cyan : Colors.amber,
+                      fontSize: 11,
+                    ),
+                  ),
                 ),
+                const SizedBox(width: 8),
+                const Icon(Icons.chevron_right, color: muted, size: 20),
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          Flexible(
-            child: Text(
-              '${fresh ? '' : 'Last seen: '}${agent['status'] ?? 'unknown'}',
-              style: TextStyle(
-                color: fresh ? cyan : Colors.amber,
-                fontSize: 11,
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
+    );
+  }
+
+  Future<void> _showAgentDetails(
+    String name,
+    String source,
+    String status,
+    String detail,
+  ) {
+    final receivedAt = widget.bridge.lastUpdated?.toLocal();
+    return showDialog<void>(
+      context: context,
+      builder: (context) {
+        final locale = MaterialLocalizations.of(context);
+        return AlertDialog(
+          backgroundColor: panel,
+          scrollable: true,
+          title: Text(name),
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('$source · $status', style: const TextStyle(color: muted)),
+              if (receivedAt != null)
+                Text(
+                  'Snapshot received ${locale.formatMediumDate(receivedAt)} · '
+                  '${locale.formatTimeOfDay(TimeOfDay.fromDateTime(receivedAt))}',
+                  style: const TextStyle(color: muted, fontSize: 12),
+                ),
+              const SizedBox(height: 12),
+              Text(detail.isEmpty ? 'No additional details reported.' : detail),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Close'),
+            ),
+          ],
+        );
+      },
     );
   }
 }
