@@ -71,6 +71,7 @@ Map<String, dynamic> normalizeAgentDeckSnapshot(Object? decoded) {
   final agents = <Map<String, dynamic>>[];
   final ids = <String>{};
   final sources = <Map<String, dynamic>>[];
+  final completeObservations = <String, num>{};
   final usage = <String, dynamic>{};
   var seenSource = false;
   for (final entry in harnesses) {
@@ -113,6 +114,20 @@ Map<String, dynamic> normalizeAgentDeckSnapshot(Object? decoded) {
       }
     }
     final errors = entry['errors'];
+    final updatedAt = _resetAt(entry['updated_at']);
+    final cacheAge = entry['cache_age_seconds'];
+    if (integration == 'connected' &&
+        entry['configured'] == true &&
+        rawAgents is List &&
+        entry['total_agents'] == rawAgents.length &&
+        count == rawAgents.length &&
+        errors is List &&
+        errors.isEmpty &&
+        updatedAt != null &&
+        (cacheAge == null ||
+            (cacheAge is num && cacheAge >= 0 && cacheAge <= 300))) {
+      completeObservations[id] = updatedAt;
+    }
     sources.add({
       'id': id,
       'integration': integration,
@@ -140,5 +155,6 @@ Map<String, dynamic> normalizeAgentDeckSnapshot(Object? decoded) {
     'codex': {'usage': usage.isEmpty ? null : usage},
     'sources': sources,
     'read_only': true,
+    'activity_observations': completeObservations,
   };
 }

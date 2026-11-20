@@ -43,6 +43,29 @@ Map<String, dynamic> snapshot({
 };
 
 void main() {
+  test('only complete, connected source observations can establish idle', () {
+    Map<String, dynamic> source(String id) => {
+      'id': id,
+      'configured': true,
+      'integration': 'connected',
+      'agents': <dynamic>[],
+      'total_agents': 0,
+      'updated_at': 1794714760,
+      'errors': <dynamic>[],
+    };
+
+    final codex = source('codex');
+    final t3code = source('t3code');
+    Object? observations() => normalizeAgentDeckSnapshot(
+      snapshot(codex: codex, t3code: t3code),
+    )['activity_observations'];
+    expect(observations(), {'codex': 1794714760, 't3code': 1794714760});
+    t3code['total_agents'] = 51;
+    expect(observations(), {'codex': 1794714760});
+    codex['cache_age_seconds'] = 301;
+    expect(observations(), isEmpty);
+  });
+
   test('maps Agent Deck sources into the native monitor model', () {
     final value = normalizeAgentDeckSnapshot(
       snapshot(

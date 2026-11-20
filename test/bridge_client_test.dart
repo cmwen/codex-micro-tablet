@@ -377,6 +377,55 @@ void main() {
     expect(client.connected, isTrue);
   });
 
+  test('credits use the read-only origin and refresh independently', () async {
+    final paths = <String>[];
+    var creditsCode = 200;
+    HttpOverrides.global = _Http((request) {
+      paths.add(request.uri.path);
+      expect(request.uri.scheme, 'https');
+      expect(request.uri.host, 'agent-deck-lan.home.test');
+      expect(request.uri.port, 8444);
+      expect(request.method, 'GET');
+      expect(request.followRedirects, isFalse);
+      expect(request.headers.values, isEmpty);
+      if (request.uri.path == '/api/credits') {
+        return _Response(
+          creditsCode,
+          '{"currency":"USD","remaining":-2.5,"status":"stale","updated_at":1794714760000}',
+        );
+      }
+      return _Response(
+        200,
+        '{"integration":"connected","harnesses":[{"id":"codex","integration":"connected","agents":[]}]}',
+      );
+    });
+    final client = BridgeClient(pollInterval: const Duration(days: 1));
+    addTearDown(client.dispose);
+    await client.configureReadOnly('https://agent-deck-lan.home.test:8444');
+    final snapshot = client.snapshot;
+    await Future.wait([client.refreshCredits(), client.refreshCredits()]);
+    await client.refreshCredits();
+    expect(paths, ['/api/snapshot', '/api/snapshot', '/api/credits']);
+    expect(client.credits?.remaining, -2.5);
+    expect(client.credits?.isStale(DateTime.now()), isTrue);
+    expect(client.snapshot, same(snapshot));
+    expect(client.connected, isTrue);
+
+    creditsCode = 404;
+    await client.configureReadOnly('https://agent-deck-lan.home.test:8444');
+    expect(client.credits, isNull);
+    await client.refreshCredits();
+    expect(client.credits?.remaining, isNull);
+    expect(client.credits?.status, 'unavailable');
+    expect(client.connected, isTrue);
+
+    await client.configure('', '');
+    paths.clear();
+    await client.refreshCredits();
+    expect(client.credits, isNull);
+    expect(paths, isEmpty);
+  });
+
   test('legacy saved settings still load as the bridge contract', () async {
     saved = {'url': 'http://127.0.0.1:8765', 'token': 'legacy-key'};
     HttpOverrides.global = _Http((request) {

@@ -9,14 +9,15 @@ unknown states; otherwise the clock is accompanied by an explicit activity warni
 
 Codex 5-hour and weekly cards emphasize remaining quota, including matching progress
 bars and accessible remaining-value labels. Reset countdowns/exact local times stay
-available. Missing readings have no progress fill. The legacy bridge input supplies no
-verified OpenRouter account balance or T3 usage; those cards are omitted rather than
-filled with sample data. The web dashboard supports those independent sources.
+available. Missing readings have no progress fill.
 
-The clock uses local time and updates while foregrounded. Pixel-shift and clock timers
-pause with the app and are disposed when leaving the display. Settings and Exit remain
-above the scrollable content. Landscape control mode retains HID controls and its
-monitor layout; the standalone monitor is available in both orientations.
+The display keeps local time and a short date in a compact toolbar with Monitor source
+and Exit. When both Agent Deck sources report fresh, complete activity with no running
+chats or alerts, the display alternates between Codex quotas and OpenRouter credits
+every 15 seconds. Either page can be selected directly and rotation can be paused.
+Running chats, attention alerts, and incomplete activity reports interrupt rotation.
+The display and pixel-shift timers pause in the background and stop when leaving the
+display. Landscape control mode retains HID controls and its monitor layout.
 
 Existing HID connections, mappings, approvals, host microphone gestures, bridge
 credentials, native provisioning and transport behavior are unchanged. Ambient denotes
@@ -44,8 +45,11 @@ each has its own endpoint and validating parser:
 - **Agent Deck (LAN)** — `GET /api/snapshot` over the HTTPS origin the service publishes
   in its DNS-SD TXT record. It is read-only and carries no key, so prompt delivery and
   approvals are unavailable while it is active. Codex quota, Codex and T3 Code entries
-  and source health are normalized into the same monitor model; unsupported values stay
-  explicit rather than being filled in.
+  and source health are normalized into the same monitor model. The standalone display
+  also reads `GET /api/credits` from the same verified HTTPS origin at most once per
+  minute in the foreground. This independent USD balance stays separate from Codex
+  quota, with unavailable and stale balances labelled. The OpenRouter key stays on
+  the Agent Deck server. The legacy FNK0104B bridge displays Codex quotas only.
 
 `Monitor source` offers a bounded DNS-SD browse (`_http._tcp`, one shot, foreground
 only, never in the background). Results are untrusted endpoint candidates: the instance
@@ -58,6 +62,4 @@ reach the bridge contract.
 
 A browser tab cannot browse DNS-SD; this discovery is native and applies to the
 installed app only. Choosing either source changes display data only; HID transport,
-mappings, approvals and host microphone gestures keep their existing behavior. The
-idle display shows the local time and a short date under the app title, leaving
-more room for quota and chat activity.
+mappings, approvals and host microphone gestures keep their existing behavior.

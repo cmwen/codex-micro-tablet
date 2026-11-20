@@ -1,6 +1,7 @@
 import 'package:codex_micro_tablet/bridge_client.dart';
 import 'package:codex_micro_tablet/hid_service.dart';
 import 'package:codex_micro_tablet/main.dart';
+import 'package:codex_micro_tablet/openrouter_credits.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -24,9 +25,16 @@ class MonitorHid extends HidService {
 
 class MonitorBridge extends BridgeClient {
   @override
+  OpenRouterCredits? credits;
+
+  @override
   Future<void> load() async {}
   @override
   Future<void> refresh() async {}
+  @override
+  Future<void> refreshCredits() async {}
+
+  void publish() => notifyListeners();
 }
 
 void main() {
@@ -151,7 +159,7 @@ void main() {
       await tester.tap(find.byTooltip('Standalone display'));
       await tester.pumpAndSettle();
       expect(hid.stopped, 1);
-      expect(find.text('Agent Control'), findsOneWidget);
+      expect(find.text('Agent Control'), findsNothing);
       await tester.tap(find.byTooltip('Exit standalone display'));
       await tester.pumpAndSettle();
       expect(hid.initialized, 1);
@@ -189,15 +197,19 @@ void main() {
         };
       await tester.pumpWidget(MicroTabletApp(hid: hid, bridge: bridge));
       await tester.pumpAndSettle();
-      final title = find.text('Agent Control');
-      final localizations = MaterialLocalizations.of(tester.element(title));
+      final settings = find.byTooltip('Monitor source');
+      final localizations = MaterialLocalizations.of(tester.element(settings));
       final date = localizations.formatMediumDate(DateTime.now().toLocal());
-      final header = find.ancestor(of: title, matching: find.byType(Row)).first;
+      final header = find
+          .ancestor(of: settings, matching: find.byType(Row))
+          .first;
       final clockAndDate = find.descendant(
         of: header,
         matching: find.textContaining(date),
       );
       expect(clockAndDate, findsOneWidget);
+      expect(find.text('Agent Control'), findsNothing);
+      expect(find.text('OpenRouter'), findsNothing);
       expect(
         tester.widget<Text>(clockAndDate).data,
         matches(RegExp(r'^\d{2}:\d{2} · ')),
@@ -214,6 +226,101 @@ void main() {
       bridge.dispose();
     });
   }
+
+  testWidgets('idle pages rotate, can pause, and yield to live activity', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'standalone_display': true});
+    tester.view.physicalSize = const Size(800, 480);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final now = DateTime.now();
+    final observedAt = now.millisecondsSinceEpoch / 1000;
+    final hid = MonitorHid();
+    final bridge = MonitorBridge()
+      ..kind = MonitorSourceKind.agentDeck
+      ..baseUrl = 'https://agent-deck.lan'
+      ..status = 'Connected'
+      ..connected = true
+      ..lastUpdated = now
+      ..credits = OpenRouterCredits(
+        remaining: -2.5,
+        updatedAt: now,
+        status: 'connected',
+      )
+      ..snapshot = {
+        'activity_observations': {'codex': observedAt, 't3code': observedAt},
+        'agents': <dynamic>[],
+        'codex': {
+          'usage': {
+            'five_hour': {'used_percent': 20},
+            'weekly': {'used_percent': 40},
+          },
+        },
+      };
+    await tester.pumpWidget(MicroTabletApp(hid: hid, bridge: bridge));
+    await tester.pumpAndSettle();
+    expect(find.text('80% remaining').hitTestable(), findsOneWidget);
+    expect(find.text('60% remaining').hitTestable(), findsOneWidget);
+    expect(find.text('Remaining credits · USD'), findsNothing);
+    await tester.pump(const Duration(seconds: 15));
+    expect(find.text('Remaining credits · USD').hitTestable(), findsOneWidget);
+    expect(find.text(r'-$2.50'), findsOneWidget);
+    await tester.tap(find.byTooltip('Pause ambient rotation'));
+    await tester.pump(const Duration(seconds: 30));
+    expect(find.text(r'-$2.50'), findsOneWidget);
+    await tester.tap(find.text('Codex quota'));
+    await tester.pumpAndSettle();
+    expect(find.text('80% remaining'), findsOneWidget);
+    await tester.tap(find.byTooltip('Resume ambient rotation'));
+    await tester.pump(const Duration(seconds: 15));
+    expect(find.text(r'-$2.50'), findsOneWidget);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 30));
+    expect(find.text(r'-$2.50'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    bridge.credits = OpenRouterCredits(
+      remaining: 0,
+      updatedAt: now.subtract(const Duration(minutes: 3)),
+      status: 'connected',
+    );
+    bridge.publish();
+    await tester.pump();
+    expect(find.text(r'$0.00'), findsOneWidget);
+    expect(find.text('Last known balance · updates delayed'), findsOneWidget);
+
+    bridge.snapshot!['agents'] = [
+      {'id': 'codex:1', 'name': 'Review changes', 'status': 'needs_attention'},
+    ];
+    bridge.publish();
+    await tester.pump();
+    expect(find.text('Needs attention'), findsOneWidget);
+    expect(find.text('Review changes'), findsOneWidget);
+    expect(find.text('OpenRouter'), findsNothing);
+    bridge.snapshot!['agents'] = <dynamic>[];
+    bridge.snapshot!['activity_observations'] = {
+      'codex': observedAt - 400,
+      't3code': observedAt,
+    };
+    bridge.publish();
+    await tester.pump(const Duration(seconds: 15));
+    expect(find.text('Some activity unknown'), findsOneWidget);
+    expect(find.text('OpenRouter'), findsNothing);
+    bridge.snapshot!['activity_observations'] = {
+      'codex': observedAt,
+      't3code': observedAt,
+    };
+    bridge.publish();
+    await tester.pump();
+    expect(find.text('OpenRouter'), findsOneWidget);
+    expect(find.text('80% remaining'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    hid.dispose();
+    bridge.dispose();
+  });
 
   testWidgets('a read-only source labels its own contract', (tester) async {
     SharedPreferences.setMockInitialValues({'standalone_display': true});

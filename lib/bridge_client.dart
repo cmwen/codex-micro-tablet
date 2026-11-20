@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'agent_deck_snapshot.dart';
+import 'openrouter_credits.dart';
 
 /// Which read-only monitor contract a client speaks.
 ///
@@ -39,10 +40,14 @@ class BridgeClient extends ChangeNotifier {
   int _generation = 0;
   bool _disposed = false;
   int? _reading;
+  int? _readingCredits;
+  final _creditsRefreshAge = Stopwatch();
+  OpenRouterCredits? _credits;
 
   /// True when the active source cannot send prompts or controls.
   bool get readOnly => kind == MonitorSourceKind.agentDeck;
   String get sourceLabel => kind.label;
+  OpenRouterCredits? get credits => _credits;
 
   static Uri validateUrl(String value) {
     final uri = Uri.tryParse(value.trim());
@@ -178,6 +183,10 @@ class BridgeClient extends ChangeNotifier {
     ++_generation;
     _timer?.cancel();
     snapshot = null;
+    _credits = null;
+    _creditsRefreshAge
+      ..stop()
+      ..reset();
     connected = false;
     busy = false;
     error = '';
@@ -237,6 +246,44 @@ class BridgeClient extends ChangeNotifier {
       error = _safeError(e);
     } finally {
       if (_reading == generation) _reading = null;
+      if (!_disposed && generation == _generation) _emit();
+    }
+  }
+
+  /// Fetch independently of agent activity, at most once per minute.
+  Future<void> refreshCredits() async {
+    if (_disposed ||
+        !readOnly ||
+        baseUrl.isEmpty ||
+        _readingCredits == _generation ||
+        (_creditsRefreshAge.isRunning &&
+            _creditsRefreshAge.elapsed < const Duration(minutes: 1))) {
+      return;
+    }
+    final generation = _generation;
+    _readingCredits = generation;
+    _creditsRefreshAge
+      ..reset()
+      ..start();
+    try {
+      final data = await _request(
+        validateReadOnlyUrl(baseUrl),
+        '',
+        'GET',
+        '/api/credits',
+      );
+      if (_disposed || generation != _generation) return;
+      _credits = OpenRouterCredits.fromJson(data);
+    } catch (_) {
+      if (_disposed || generation != _generation) return;
+      final previous = _credits;
+      _credits = OpenRouterCredits(
+        status: previous?.remaining == null ? 'unavailable' : 'stale',
+        remaining: previous?.remaining,
+        updatedAt: previous?.updatedAt,
+      );
+    } finally {
+      if (_readingCredits == generation) _readingCredits = null;
       if (!_disposed && generation == _generation) _emit();
     }
   }

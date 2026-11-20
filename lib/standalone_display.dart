@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'bridge_client.dart';
+import 'openrouter_credits.dart';
 import 'usage_panel.dart';
 
 /// Read-only, bridge-scoped observations. A connected transport is not complete
@@ -23,6 +24,17 @@ class MonitorObservation {
     final age = bridge.lastUpdated == null
         ? null
         : now.difference(bridge.lastUpdated!);
+    final sources = bridge.snapshot?['activity_observations'] as Map?;
+    final nowSeconds = now.millisecondsSinceEpoch / 1000;
+    // The bridge can cache quiet Codex activity for up to five minutes.
+    final complete =
+        !bridge.readOnly ||
+        ['codex', 't3code'].every((source) {
+          final observed = sources?[source];
+          return observed is num &&
+              observed >= nowSeconds - 300 &&
+              observed <= nowSeconds + 5;
+        });
     const known = {
       'running',
       'working',
@@ -49,6 +61,7 @@ class MonitorObservation {
           age <= const Duration(seconds: 15),
       unknown:
           bridge.snapshot == null ||
+          !complete ||
           agents.any((a) => !known.contains(a['status'])),
     );
   }
@@ -72,6 +85,9 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
     with WidgetsBindingObserver {
   Timer? _shiftTimer, _clockTimer;
   int _position = 0;
+  int _ambientSeconds = 0;
+  bool _showCredits = false, _rotationPaused = false;
+  static const _pageSeconds = 15;
   static const _offsets = [
     Alignment(-1, -1),
     Alignment(1, -1),
@@ -98,13 +114,52 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
       }
     });
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
+      if (!mounted) return;
+      if (widget.bridge.readOnly) unawaited(widget.bridge.refreshCredits());
+      setState(() {
+        final observation = MonitorObservation.fromBridge(
+          widget.bridge,
+          DateTime.now(),
+        );
+        if (!_canRotate(observation)) {
+          _resetPage();
+        } else if (!_rotationPaused &&
+            ModalRoute.isCurrentOf(context) != false) {
+          if (++_ambientSeconds >= _pageSeconds) {
+            _showCredits = !_showCredits;
+            _ambientSeconds = 0;
+          }
+        }
+      });
     });
+    if (widget.bridge.readOnly) unawaited(widget.bridge.refreshCredits());
+  }
+
+  bool _canRotate(MonitorObservation observation) =>
+      widget.bridge.readOnly &&
+      widget.bridge.baseUrl.isNotEmpty &&
+      observation.quiet;
+
+  void _resetPage() {
+    _showCredits = false;
+    _ambientSeconds = 0;
+  }
+
+  @override
+  void didUpdateWidget(covariant StandaloneDisplay oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.bridge != widget.bridge ||
+        !_canRotate(
+          MonitorObservation.fromBridge(widget.bridge, DateTime.now()),
+        )) {
+      _resetPage();
+    }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _ambientSeconds = 0;
       _startTimers();
     } else {
       _shiftTimer?.cancel();
@@ -136,6 +191,8 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
     agents.sort((a, b) => rank(a).compareTo(rank(b)));
     final attention = observation.attention > 0;
     final active = observation.running > 0 || attention;
+    final ambientPages = _canRotate(observation);
+    final showCredits = ambientPages && _showCredits;
     final status = !observation.fresh
         ? 'Activity stale or unavailable'
         : observation.unknown
@@ -164,33 +221,31 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
               children: [
                 Row(
                   children: [
-                    const Icon(Icons.layers_outlined, color: cyan, size: 30),
-                    const SizedBox(width: 10),
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text(
-                            'Agent Control',
-                            style: TextStyle(
-                              fontSize: 24,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white,
-                            ),
-                          ),
-                          if (!active)
-                            Text(
-                              '$clock · $day',
-                              semanticsLabel: 'Local time $clock, $day',
-                              style: const TextStyle(
-                                color: muted,
-                                fontSize: 12,
-                                fontFeatures: [FontFeature.tabularFigures()],
-                              ),
-                            ),
-                        ],
+                      child: Text(
+                        '$clock · $day',
+                        semanticsLabel: 'Local time $clock, $day',
+                        style: const TextStyle(
+                          color: muted,
+                          fontSize: 12,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
                       ),
                     ),
+                    if (ambientPages)
+                      IconButton(
+                        tooltip: _rotationPaused
+                            ? 'Resume ambient rotation'
+                            : 'Pause ambient rotation',
+                        onPressed: () => setState(() {
+                          _rotationPaused = !_rotationPaused;
+                          _ambientSeconds = 0;
+                        }),
+                        icon: Icon(
+                          _rotationPaused ? Icons.play_arrow : Icons.pause,
+                          color: muted,
+                        ),
+                      ),
                     IconButton(
                       tooltip: 'Monitor source',
                       onPressed: widget.onSettings,
@@ -205,6 +260,7 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
                 ),
                 Expanded(
                   child: SingleChildScrollView(
+                    key: ValueKey(showCredits),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -292,11 +348,37 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
                             ),
                           ),
                         const SizedBox(height: 16),
-                        UsagePanel(
-                          usage: usage,
-                          status: bridge.status,
-                          readOnly: true,
-                        ),
+                        if (ambientPages) ...[
+                          Align(
+                            child: SegmentedButton<bool>(
+                              showSelectedIcon: false,
+                              segments: const [
+                                ButtonSegment(
+                                  value: false,
+                                  label: Text('Codex quota'),
+                                ),
+                                ButtonSegment(
+                                  value: true,
+                                  label: Text('OpenRouter'),
+                                ),
+                              ],
+                              selected: {showCredits},
+                              onSelectionChanged: (selection) => setState(() {
+                                _showCredits = selection.single;
+                                _ambientSeconds = 0;
+                              }),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        if (showCredits)
+                          _creditsCard(bridge.credits, now)
+                        else
+                          UsagePanel(
+                            usage: usage,
+                            status: bridge.status,
+                            readOnly: true,
+                          ),
                         const SizedBox(height: 16),
                         Text(
                           '${source.toUpperCase()} CHATS · ${agents.length} visible',
@@ -342,6 +424,53 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _creditsCard(OpenRouterCredits? credits, DateTime now) {
+    final amount = credits?.remaining;
+    final stale = credits?.isStale(now) ?? false;
+    final status = stale
+        ? 'Last known balance · updates delayed'
+        : switch (credits?.status) {
+            'connected' => null,
+            'not_configured' => 'Credits are not configured in Agent Deck',
+            'needs_management_key' ||
+            'invalid_key' => 'Check the OpenRouter key in Agent Deck',
+            null => 'Loading balance',
+            _ => 'Balance unavailable',
+          };
+    final balance = amount == null
+        ? '—'
+        : '${amount < 0 ? '-' : ''}\$${amount.abs().toStringAsFixed(2)}';
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: panel,
+        border: Border.all(color: const Color(0xff355a91)),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Remaining credits · USD',
+            style: TextStyle(color: muted, fontSize: 14),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            balance,
+            style: TextStyle(
+              color: amount != null && amount <= 0 ? Colors.amber : cyan,
+              fontSize: 36,
+              fontWeight: FontWeight.w600,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+          if (status != null)
+            Text(status, style: TextStyle(color: stale ? Colors.amber : muted)),
+        ],
       ),
     );
   }
