@@ -59,5 +59,5 @@ reach the bridge contract.
 A browser tab cannot browse DNS-SD; this discovery is native and applies to the
 installed app only. Choosing either source changes display data only; HID transport,
 mappings, approvals and host microphone gestures keep their existing behavior. The
-ambient clock is compact (local hour/minute beside a short date) so quota and source
-detail keep the available height.
+idle display shows the local time and a short date under the app title, leaving
+more room for quota and chat activity.

@@ -145,13 +145,7 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
         : observation.quiet
         ? 'No visible running chats'
         : '${observation.running} running · visible chats';
-    final label = attention
-        ? 'Needs attention'
-        : active
-        ? 'Running chats'
-        : observation.quiet
-        ? 'AMBIENT DISPLAY'
-        : 'Chat activity';
+    final label = attention ? 'Needs attention' : 'Running chats';
     final clock =
         '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
     final day = MaterialLocalizations.of(context).formatMediumDate(now);
@@ -172,14 +166,29 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
                   children: [
                     const Icon(Icons.layers_outlined, color: cyan, size: 30),
                     const SizedBox(width: 10),
-                    const Expanded(
-                      child: Text(
-                        'Agent Control',
-                        style: TextStyle(
-                          fontSize: 24,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.white,
-                        ),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Agent Control',
+                            style: TextStyle(
+                              fontSize: 24,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                          if (!active)
+                            Text(
+                              '$clock · $day',
+                              semanticsLabel: 'Local time $clock, $day',
+                              style: const TextStyle(
+                                color: muted,
+                                fontSize: 12,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                     IconButton(
@@ -226,28 +235,28 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
                             textAlign: TextAlign.center,
                             style: const TextStyle(color: muted, fontSize: 11),
                           ),
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(14),
-                            image: const DecorationImage(
-                              image: AssetImage('assets/monitor-horizon.png'),
-                              fit: BoxFit.fill,
-                            ),
-                          ),
-                          child: Column(
-                            children: [
-                              Text(
-                                label,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: muted,
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                ),
+                        if (active) ...[
+                          const SizedBox(height: 12),
+                          Container(
+                            padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(14),
+                              image: const DecorationImage(
+                                image: AssetImage('assets/monitor-horizon.png'),
+                                fit: BoxFit.fill,
                               ),
-                              if (active) ...[
+                            ),
+                            child: Column(
+                              children: [
+                                Text(
+                                  label,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    color: muted,
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
                                 Text(
                                   '${attention ? observation.attention : observation.running}'
                                       .padLeft(2, '0'),
@@ -266,48 +275,13 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
                                       : '${observation.running} last reported running',
                                   style: const TextStyle(color: cyan),
                                 ),
-                              ] else ...[
-                                const SizedBox(height: 6),
-                                // Ambient mode keeps a compact date/time so quota
-                                // and source detail keep the available height.
-                                Semantics(
-                                  label: 'Local time $clock, $day',
-                                  child: FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.baseline,
-                                      textBaseline: TextBaseline.alphabetic,
-                                      children: [
-                                        Text(
-                                          clock,
-                                          style: const TextStyle(
-                                            fontSize: 38,
-                                            height: 1.1,
-                                            fontWeight: FontWeight.w600,
-                                            color: Colors.white,
-                                            fontFeatures: [
-                                              FontFeature.tabularFigures(),
-                                            ],
-                                          ),
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Text(
-                                          day,
-                                          style: const TextStyle(
-                                            color: muted,
-                                            fontSize: 13,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
                               ],
-                            ],
+                            ),
                           ),
-                        ),
+                          const SizedBox(height: 14),
+                          for (final agent in agents)
+                            _agentCard(agent, observation.fresh),
+                        ],
                         if (!active && !observation.quiet)
                           const Padding(
                             padding: EdgeInsets.only(top: 8),
@@ -317,11 +291,6 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
                               style: TextStyle(color: Colors.amber),
                             ),
                           ),
-                        if (active) ...[
-                          const SizedBox(height: 14),
-                          for (final agent in agents)
-                            _agentCard(agent, observation.fresh),
-                        ],
                         const SizedBox(height: 16),
                         UsagePanel(
                           usage: usage,
