@@ -10,6 +10,8 @@ import 'standalone_display.dart';
 import 'bridge_client.dart';
 import 'hid_service.dart';
 import 'monitor_source_dialog.dart';
+import 'mqtt_status_panel.dart';
+import 'services/mqtt_status.dart';
 import 'usage_panel.dart';
 import 'landscape_dashboard.dart';
 
@@ -73,6 +75,7 @@ class Dashboard extends StatefulWidget {
 class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   late final HidService hid;
   late final BridgeClient bridge;
+  final mqtt = MqttStatusController();
   final message = TextEditingController();
   String? target;
   String result = '';
@@ -90,6 +93,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     bridge.addListener(_changed);
     unawaited(_loadMode());
     unawaited(_loadBridge());
+    unawaited(mqtt.load().catchError((Object _) {}));
   }
 
   Future<void> _loadMode() async {
@@ -177,6 +181,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    mqtt.setActive(state == AppLifecycleState.resumed);
     if (state != AppLifecycleState.resumed) {
       if (_hidInitialized) unawaited(hid.releaseAll());
     } else {
@@ -195,6 +200,7 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
     if (widget.bridge == null) bridge.dispose();
     message.dispose();
     _composeRevision.dispose();
+    mqtt.dispose();
     super.dispose();
   }
 
@@ -208,14 +214,22 @@ class _DashboardState extends State<Dashboard> with WidgetsBindingObserver {
   }
 
   Future<void> _bridgeSettings() async {
-    await showDialog<void>(
+    final openMqtt = await showDialog<bool>(
       context: context,
-      builder: (_) => MonitorSourceDialog(bridge: bridge),
+      builder: (_) =>
+          MonitorSourceDialog(bridge: bridge, showMqttSettings: true),
     );
+    if (mounted && openMqtt == true) await _mqttSettings();
   }
+
+  Future<void> _mqttSettings() => showDialog<void>(
+    context: context,
+    builder: (_) => MqttSettingsDialog(feed: mqtt),
+  );
 
   @override
   Widget build(BuildContext context) => Scaffold(
+    bottomNavigationBar: MqttStatusBar(feed: mqtt, onSettings: _mqttSettings),
     body: SafeArea(
       child: !_modeLoaded
           ? const Center(child: CircularProgressIndicator())

@@ -13,10 +13,16 @@ import 'services/local_discovery.dart';
 /// anything is saved. Discovery results are untrusted candidates and require an
 /// explicit choice; no key is ever sent to a discovered service.
 class MonitorSourceDialog extends StatefulWidget {
-  const MonitorSourceDialog({super.key, required this.bridge, this.discovery});
+  const MonitorSourceDialog({
+    super.key,
+    required this.bridge,
+    this.discovery,
+    this.showMqttSettings = false,
+  });
 
   final BridgeClient bridge;
   final LocalServiceDiscovery? discovery;
+  final bool showMqttSettings;
 
   @override
   State<MonitorSourceDialog> createState() => _MonitorSourceDialogState();
@@ -227,6 +233,13 @@ class _MonitorSourceDialogState extends State<MonitorSourceDialog> {
         ),
       ),
       actions: [
+        if (widget.showMqttSettings)
+          TextButton(
+            onPressed: busy || _saving
+                ? null
+                : () => Navigator.pop(context, true),
+            child: const Text('MQTT status'),
+          ),
         TextButton(
           onPressed: busy ? null : () => Navigator.pop(context),
           child: const Text('Close'),

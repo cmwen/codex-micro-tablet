@@ -41,6 +41,7 @@ dependencies:
   shared_preferences: ^2.5.5
   # Access to device file system paths (documents, cache, temp directories)
   path_provider: ^2.1.6
+  mqtt_client: ^10.14.0
 
 dev_dependencies:
   flutter_test:
