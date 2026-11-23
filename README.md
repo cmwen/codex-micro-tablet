@@ -95,6 +95,13 @@ and clears counts when the feed becomes stale. HTTP still provides quota,
 individual sessions, and the existing bridge controls. Use MQTT only on a trusted
 LAN. To turn off the feed, tap the status strip and choose **Disable**.
 
+To test a C3 broker’s BLE advertisement, tap **Check BLE broadcast** in the
+same dialog. The scan checks the C3 Wi-Fi and broker state, IPv4 address and
+TCP client count. When the broker field contains an IPv4 address the scan
+matches that address. Android 10 and 11 require Location to be on and the
+app to have foreground location permission for scan results. Android 12 and
+later ask for Nearby devices permission.
+
 ## Build and validate
 
 Use the installed Flutter 3.38.7 / Dart 3.10.7 toolchain and Java 17:
