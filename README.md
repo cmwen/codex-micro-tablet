@@ -81,6 +81,20 @@ Use the tune button beside **Codex usage** to enter the same bridge origin and M
 
 The app reads authenticated `GET /v1/status` every five seconds. Snapshot failures clear the displayed live snapshot; an integration state of degraded/unavailable is not shown as fully connected. It submits explicit `POST /v1/commands/text` with `text`, optional `agent_id`, and a fresh `request_id`, with `X-Monitor-Key` authentication. A queued response confirms acceptance, not task completion. Submissions are never automatically retried; after a timeout check Codex before resending. Named bridge threads are separate from host-owned AG00–AG05 slot assignments.
 
+## Optional MQTT status
+
+In **Monitor source**, open **MQTT status**. Use **Find brokers** to browse for
+`_mqtt._tcp`, select a broker to fill in its LAN address, and tap **Connect MQTT**.
+You can also enter a trusted broker address as `mqtt://host:1883` directly. For
+Android devices that cannot resolve `.local` hostnames, use discovery or the LAN
+IP. Broker selection is saved locally.
+
+The app subscribes to `agent-deck/v1/status` over MQTT 3.1.1 and shows separate
+Codex and T3 Code health and counts in a status strip. It reconnects while open
+and clears counts when the feed becomes stale. HTTP still provides quota,
+individual sessions, and the existing bridge controls. Use MQTT only on a trusted
+LAN. To turn off the feed, tap the status strip and choose **Disable**.
+
 ## Build and validate
 
 Use the installed Flutter 3.38.7 / Dart 3.10.7 toolchain and Java 17:
