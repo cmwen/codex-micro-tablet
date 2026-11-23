@@ -1,5 +1,9 @@
-import 'package:flutter/material.dart';
+import 'dart:io';
 
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'services/broker_ble_status.dart';
 import 'services/local_discovery.dart';
 import 'services/mqtt_status.dart';
 
@@ -63,7 +67,8 @@ class _MqttSettingsDialogState extends State<MqttSettingsDialog> {
   late final _address = TextEditingController(
     text: widget.feed.broker?.toString() ?? '',
   );
-  bool _searching = false, _saving = false;
+  bool _searching = false, _saving = false, _checkingBle = false;
+  String? _bleResult;
   String? _note, _error;
   List<DiscoveredService> _brokers = [];
 
@@ -97,6 +102,37 @@ class _MqttSettingsDialogState extends State<MqttSettingsDialog> {
     } finally {
       if (mounted) setState(() => _searching = false);
     }
+  }
+
+  Future<void> _checkBle() async {
+    final host = parseMqttBroker(_address.text)?.host ?? '';
+    final ip = InternetAddress.tryParse(host);
+    final ipv4 = ip?.type == InternetAddressType.IPv4 ? ip?.address : null;
+    setState(() {
+      _checkingBle = true;
+      _bleResult = null;
+    });
+    String result;
+    try {
+      final status = await BrokerBleStatus.check(ipv4: ipv4);
+      final clients = status?.clients;
+      result = status == null
+          ? 'No matching C3 BLE broadcast received.'
+          : 'BLE received · ${status.address} · '
+                '${status.wifiConnected ? 'Wi-Fi connected' : 'Wi-Fi disconnected'} · '
+                '${status.brokerListening ? 'MQTT listening' : 'MQTT stopped'} · '
+                '$clients TCP ${clients == 1 ? 'client' : 'clients'}'
+                '${status.setupActive ? ' · Setup hotspot on' : ''}';
+    } on PlatformException catch (error) {
+      result = error.message ?? 'Could not check the BLE broadcast.';
+    } on MissingPluginException {
+      result = 'BLE checks are unavailable on this device.';
+    }
+    if (!mounted) return;
+    setState(() {
+      _checkingBle = false;
+      _bleResult = result;
+    });
   }
 
   Future<void> _save({bool disable = false}) async {
@@ -154,6 +190,12 @@ class _MqttSettingsDialogState extends State<MqttSettingsDialog> {
             label: Text(_searching ? 'Searching…' : 'Find brokers'),
           ),
           if (_note != null) Text(_note!),
+          TextButton.icon(
+            onPressed: _checkingBle || _saving ? null : _checkBle,
+            icon: const Icon(Icons.bluetooth_searching),
+            label: Text(_checkingBle ? 'Scanning BLE…' : 'Check BLE broadcast'),
+          ),
+          if (_bleResult != null) Text(_bleResult!),
           for (final broker in _brokers)
             ListTile(
               title: Text(broker.name),

@@ -154,6 +154,7 @@ class MainActivity : FlutterActivity() {
     private var lastRx = 0L
     private var listening = false
     private val discovery by lazy { LocalServiceDiscovery(this) }
+    private val brokerBle by lazy { BrokerBleScan(this) }
 
     private fun permitted(): Boolean = Build.VERSION.SDK_INT < 31 ||
         (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
@@ -202,6 +203,12 @@ class MainActivity : FlutterActivity() {
             } catch (exception: Exception) {
                 discovery.stop()
                 result.error("discovery_error", exception.message ?: "Local discovery failed", null)
+            }
+        }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "codex_micro/broker_ble").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "check" -> brokerBle.check(call.argument<String>("ipv4"), result)
+                else -> result.notImplemented()
             }
         }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "codex_micro/hid").setMethodCallHandler { call, result ->
@@ -573,6 +580,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == BrokerBleScan.REQUEST_PERMISSION) brokerBle.onPermissionResult()
         if (requestCode == 430 && requested) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 startHid(false)
@@ -610,6 +618,7 @@ class MainActivity : FlutterActivity() {
         super.onPause()
     }
     override fun onStop() {
+        brokerBle.stop()
         requested = false; usbMicRequested = false
         releaseAll("dashboard no longer visible")
         microphone.stop(); usb.stop()
@@ -620,6 +629,7 @@ class MainActivity : FlutterActivity() {
     }
     override fun onResume() { super.onResume(); foreground = true; if (requested) startHid(false); emit() }
     override fun onDestroy() {
+        brokerBle.stop()
         requested = false
         releaseAll("activity destroyed")
         microphone.stop(); usb.stop()
