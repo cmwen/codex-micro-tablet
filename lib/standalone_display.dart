@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'bridge_client.dart';
 import 'openrouter_credits.dart';
+import 'services/tablet_presence.dart';
 import 'usage_panel.dart';
 
 /// Read-only, bridge-scoped observations. A connected transport is not complete
@@ -67,7 +69,9 @@ class MonitorObservation {
   }
 }
 
-/// Read-only monitor. A bounded shift reduces static pixel wear.
+enum _AmbientPage { clock, quota, credits }
+
+/// Read-only monitor with separately controlled front-camera presence.
 class StandaloneDisplay extends StatefulWidget {
   const StandaloneDisplay({
     super.key,
@@ -77,16 +81,24 @@ class StandaloneDisplay extends StatefulWidget {
   });
   final BridgeClient bridge;
   final VoidCallback onSettings, onExit;
+
   @override
   State<StandaloneDisplay> createState() => _StandaloneDisplayState();
 }
 
 class _StandaloneDisplayState extends State<StandaloneDisplay>
     with WidgetsBindingObserver {
-  Timer? _shiftTimer, _clockTimer;
+  final _presence = TabletPresence();
+  Timer? _shiftTimer, _clockTimer, _manualTimer;
   int _position = 0;
   int _ambientSeconds = 0;
-  bool _showCredits = false, _rotationPaused = false;
+  var _page = _AmbientPage.clock;
+  bool _rotationPaused = false;
+  bool _cameraEnabled = false;
+  bool _savingCamera = false;
+  bool? _manualAmbient;
+  late bool _foreground;
+  static const _cameraPreference = 'standalone_camera_presence';
   static const _pageSeconds = 15;
   static const _offsets = [
     Alignment(-1, -1),
@@ -98,70 +110,209 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
       muted = Color(0xffa8bce4),
       panel = Color(0xff091a35);
 
+  BridgeClient get _bridge => widget.bridge;
+  List<_AmbientPage> get _pages => [
+    _AmbientPage.clock,
+    _AmbientPage.quota,
+    if (_bridge.readOnly && _bridge.baseUrl.isNotEmpty) _AmbientPage.credits,
+  ];
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _startTimers();
+    _foreground = switch (WidgetsBinding.instance.lifecycleState) {
+      null || AppLifecycleState.resumed => true,
+      _ => false,
+    };
+    _presence.addListener(_presenceChanged);
+    if (_foreground) _startTimers();
+    unawaited(_loadCameraPreference());
+  }
+
+  Future<void> _loadCameraPreference() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted || _savingCamera) return;
+      setState(
+        () => _cameraEnabled = prefs.getBool(_cameraPreference) ?? false,
+      );
+      _syncCamera();
+    } catch (_) {
+      // Manual display modes are available without saved preferences.
+    }
+  }
+
+  void _syncCamera() {
+    if (_foreground && _cameraEnabled) {
+      unawaited(_presence.start());
+    } else {
+      _presence.stop();
+    }
+  }
+
+  void _presenceChanged() {
+    setState(() {
+      _resetPage();
+      if (_presence.present case final bool present
+          when _manualAmbient == !present) {
+        _clearManualMode();
+      }
+    });
+  }
+
+  Future<void> _cameraSettings() async {
+    final enabled = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Camera switching'),
+        content: Text(
+          'The front camera checks for a nearby face while this display is open. '
+          'Images stay on the tablet. The dashboard opens when someone sits down '
+          'and returns to ambient after they leave.'
+          '${_presence.error == null ? '' : '\n\n${_presence.error}'}',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Close'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, !_cameraEnabled),
+            child: Text(
+              _cameraEnabled ? 'Turn off' : 'Enable camera switching',
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || enabled == null || _savingCamera) return;
+    _savingCamera = true;
+    try {
+      if (enabled) {
+        final error = await _presence.requestPermission();
+        if (!mounted) return;
+        if (error != null) {
+          _showMessage(error);
+          return;
+        }
+      }
+      setState(() {
+        _cameraEnabled = enabled;
+        if (!enabled) _presence.error = null;
+        _clearManualMode();
+        _resetPage();
+      });
+      _syncCamera();
+      final prefs = await SharedPreferences.getInstance();
+      if (!await prefs.setBool(_cameraPreference, enabled)) {
+        throw StateError('Preference write failed');
+      }
+    } catch (_) {
+      if (mounted) _showMessage('Camera preference could not be saved');
+    } finally {
+      _savingCamera = false;
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  bool _isAmbient(MonitorObservation observation) =>
+      _manualAmbient ?? _automaticAmbient(observation);
+
+  bool _automaticAmbient(MonitorObservation observation) {
+    final present = _presence.present;
+    if (_cameraEnabled && present != null) return !present;
+    return _bridge.readOnly && _bridge.baseUrl.isNotEmpty && observation.quiet;
+  }
+
+  void _toggleDisplay(bool ambient) {
+    final observation = MonitorObservation.fromBridge(_bridge, DateTime.now());
+    final showAmbient = !ambient;
+    setState(() {
+      _clearManualMode();
+      if (showAmbient != _automaticAmbient(observation)) {
+        _manualAmbient = showAmbient;
+      }
+      _resetPage();
+    });
+    if (_manualAmbient != null && _cameraEnabled && _presence.present != null) {
+      _manualTimer = Timer(const Duration(seconds: 30), () {
+        setState(() {
+          _clearManualMode();
+          _resetPage();
+        });
+      });
+    }
+  }
+
+  void _clearManualMode() {
+    _manualTimer?.cancel();
+    _manualAmbient = null;
   }
 
   void _startTimers() {
     _shiftTimer?.cancel();
     _clockTimer?.cancel();
     _shiftTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      if (mounted) {
-        setState(() => _position = (_position + 1) % _offsets.length);
-      }
+      setState(() => _position = (_position + 1) % _offsets.length);
     });
     _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      if (widget.bridge.readOnly) unawaited(widget.bridge.refreshCredits());
+      _refreshCredits();
       setState(() {
         final observation = MonitorObservation.fromBridge(
-          widget.bridge,
+          _bridge,
           DateTime.now(),
         );
-        if (!_canRotate(observation)) {
+        if (!_isAmbient(observation)) {
           _resetPage();
         } else if (!_rotationPaused &&
             ModalRoute.isCurrentOf(context) != false) {
-          if (++_ambientSeconds >= _pageSeconds) {
-            _showCredits = !_showCredits;
-            _ambientSeconds = 0;
-          }
+          if (++_ambientSeconds >= _pageSeconds) _advancePage();
         }
       });
     });
-    if (widget.bridge.readOnly) unawaited(widget.bridge.refreshCredits());
+    _refreshCredits();
   }
 
-  bool _canRotate(MonitorObservation observation) =>
-      widget.bridge.readOnly &&
-      widget.bridge.baseUrl.isNotEmpty &&
-      observation.quiet;
+  void _refreshCredits() {
+    if (_bridge.readOnly) unawaited(_bridge.refreshCredits());
+  }
+
+  void _advancePage() {
+    final pages = _pages;
+    _page = pages[(pages.indexOf(_page) + 1) % pages.length];
+    _ambientSeconds = 0;
+  }
 
   void _resetPage() {
-    _showCredits = false;
+    _page = _AmbientPage.clock;
     _ambientSeconds = 0;
   }
 
   @override
   void didUpdateWidget(covariant StandaloneDisplay oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.bridge != widget.bridge ||
-        !_canRotate(
-          MonitorObservation.fromBridge(widget.bridge, DateTime.now()),
-        )) {
+    if (oldWidget.bridge != _bridge ||
+        !_pages.contains(_page) ||
+        !_isAmbient(MonitorObservation.fromBridge(_bridge, DateTime.now()))) {
       _resetPage();
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _ambientSeconds = 0;
+    _foreground = state == AppLifecycleState.resumed;
+    _syncCamera();
+    if (_foreground) {
+      setState(_resetPage);
       _startTimers();
     } else {
+      _clearManualMode();
       _shiftTimer?.cancel();
       _clockTimer?.cancel();
     }
@@ -170,43 +321,36 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _presence.removeListener(_presenceChanged);
+    _presence.dispose();
     _shiftTimer?.cancel();
     _clockTimer?.cancel();
+    _manualTimer?.cancel();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final bridge = widget.bridge, now = DateTime.now().toLocal();
-    final observation = MonitorObservation.fromBridge(bridge, now);
-    final usage = (bridge.snapshot?['codex'] as Map?)?['usage'] as Map?;
-    final agents = (bridge.snapshot?['agents'] as List? ?? [])
-        .whereType<Map>()
-        .toList();
-    int rank(Map a) => switch (a['status']) {
-      'needs_attention' || 'error' => 0,
-      'running' || 'working' => 1,
-      _ => 2,
-    };
-    agents.sort((a, b) => rank(a).compareTo(rank(b)));
-    final attention = observation.attention > 0;
-    final active = observation.running > 0 || attention;
-    final ambientPages = _canRotate(observation);
-    final showCredits = ambientPages && _showCredits;
+    final now = DateTime.now().toLocal();
+    final observation = MonitorObservation.fromBridge(_bridge, now);
+    final ambient = _isAmbient(observation);
+    final clock = MaterialLocalizations.of(
+      context,
+    ).formatTimeOfDay(TimeOfDay.fromDateTime(now), alwaysUse24HourFormat: true);
+    final day = MaterialLocalizations.of(context).formatMediumDate(now);
+    final usage = (_bridge.snapshot?['codex'] as Map?)?['usage'] as Map?;
     final status = !observation.fresh
         ? 'Activity stale or unavailable'
         : observation.unknown
         ? 'Some activity unknown'
-        : attention
-        ? '${observation.attention} need attention'
         : observation.quiet
         ? 'No visible running chats'
         : '${observation.running} running · visible chats';
-    final label = attention ? 'Needs attention' : 'Running chats';
-    final clock =
-        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-    final day = MaterialLocalizations.of(context).formatMediumDate(now);
-    final source = bridge.sourceLabel;
+    final quota = UsagePanel(
+      usage: usage,
+      status: _bridge.status,
+      readOnly: true,
+    );
     return ColoredBox(
       color: const Color(0xff030d22),
       child: Padding(
@@ -224,28 +368,38 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
                     Expanded(
                       child: Text(
                         '$clock · $day',
-                        semanticsLabel: 'Local time $clock, $day',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           color: muted,
-                          fontSize: 12,
+                          fontSize: 13,
                           fontFeatures: [FontFeature.tabularFigures()],
                         ),
                       ),
                     ),
-                    if (ambientPages)
-                      IconButton(
-                        tooltip: _rotationPaused
-                            ? 'Resume ambient rotation'
-                            : 'Pause ambient rotation',
-                        onPressed: () => setState(() {
-                          _rotationPaused = !_rotationPaused;
-                          _ambientSeconds = 0;
-                        }),
-                        icon: Icon(
-                          _rotationPaused ? Icons.play_arrow : Icons.pause,
-                          color: muted,
-                        ),
+                    IconButton(
+                      tooltip: ambient
+                          ? 'Show dashboard'
+                          : 'Show ambient display',
+                      onPressed: () => _toggleDisplay(ambient),
+                      icon: Icon(
+                        ambient
+                            ? Icons.dashboard_outlined
+                            : Icons.bedtime_outlined,
                       ),
+                    ),
+                    IconButton(
+                      tooltip: 'Camera switching',
+                      onPressed: _cameraSettings,
+                      icon: Icon(
+                        _presence.error != null
+                            ? Icons.warning_amber
+                            : _cameraEnabled
+                            ? Icons.videocam_outlined
+                            : Icons.videocam_off_outlined,
+                        color: _cameraEnabled ? cyan : muted,
+                      ),
+                    ),
                     IconButton(
                       tooltip: 'Monitor source',
                       onPressed: widget.onSettings,
@@ -259,171 +413,248 @@ class _StandaloneDisplayState extends State<StandaloneDisplay>
                   ],
                 ),
                 Expanded(
-                  child: SingleChildScrollView(
-                    key: ValueKey(showCredits),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const SizedBox(height: 10),
-                        Text(
+                  child: ambient
+                      ? _ambientView(
+                          clock,
+                          day,
                           status,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            color: observation.fresh ? cyan : Colors.amber,
-                            fontSize: 14,
-                          ),
-                        ),
-                        if (bridge.baseUrl.isEmpty)
-                          const Text(
-                            'Set up a monitor source',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(color: muted),
-                          ),
-                        if (bridge.error.isNotEmpty)
-                          Text(
-                            bridge.error,
-                            style: const TextStyle(color: Colors.orangeAccent),
-                          ),
-                        if (bridge.snapshot != null &&
-                            bridge.lastUpdated != null)
-                          Text(
-                            'Last update: ${bridge.lastUpdated!.toLocal().toString().split('.').first}',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(color: muted, fontSize: 11),
-                          ),
-                        if (active) ...[
-                          const SizedBox(height: 12),
-                          Container(
-                            padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(14),
-                              image: const DecorationImage(
-                                image: AssetImage('assets/monitor-horizon.png'),
-                                fit: BoxFit.fill,
-                              ),
-                            ),
-                            child: Column(
-                              children: [
-                                Text(
-                                  label,
-                                  textAlign: TextAlign.center,
-                                  style: const TextStyle(
-                                    color: muted,
-                                    fontSize: 15,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                Text(
-                                  '${attention ? observation.attention : observation.running}'
-                                      .padLeft(2, '0'),
-                                  style: TextStyle(
-                                    fontSize: 84,
-                                    height: 1.2,
-                                    color: attention
-                                        ? Colors.amber
-                                        : Colors.white,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                Text(
-                                  observation.fresh
-                                      ? '${observation.running} running · visible chats'
-                                      : '${observation.running} last reported running',
-                                  style: const TextStyle(color: cyan),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          for (final agent in agents)
-                            _agentCard(agent, observation.fresh),
-                        ],
-                        if (!active && !observation.quiet)
-                          const Padding(
-                            padding: EdgeInsets.only(top: 8),
-                            child: Text(
-                              'Waiting for fresh activity',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(color: Colors.amber),
-                            ),
-                          ),
-                        const SizedBox(height: 16),
-                        if (ambientPages) ...[
-                          Align(
-                            child: SegmentedButton<bool>(
-                              showSelectedIcon: false,
-                              segments: const [
-                                ButtonSegment(
-                                  value: false,
-                                  label: Text('Codex quota'),
-                                ),
-                                ButtonSegment(
-                                  value: true,
-                                  label: Text('OpenRouter'),
-                                ),
-                              ],
-                              selected: {showCredits},
-                              onSelectionChanged: (selection) => setState(() {
-                                _showCredits = selection.single;
-                                _ambientSeconds = 0;
-                              }),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                        ],
-                        if (showCredits)
-                          _creditsCard(bridge.credits, now)
-                        else
-                          UsagePanel(
-                            usage: usage,
-                            status: bridge.status,
-                            readOnly: true,
-                          ),
-                        const SizedBox(height: 16),
-                        Text(
-                          '${source.toUpperCase()} CHATS · ${agents.length} visible',
-                          style: const TextStyle(
-                            color: muted,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: 1,
-                          ),
-                        ),
-                        Text(
-                          bridge.readOnly
-                              ? 'Read-only Agent Deck snapshot of Codex and T3 Code.'
-                              : 'Only chats visible to the bridge are shown.',
-                          style: const TextStyle(color: muted, fontSize: 12),
-                        ),
-                        if (!active && agents.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          for (final agent in agents)
-                            _agentCard(agent, observation.fresh),
-                        ],
-                        if (agents.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: Text(
-                              bridge.snapshot == null
-                                  ? 'Chat status unavailable'
-                                  : 'No visible chats',
-                              style: const TextStyle(color: muted),
-                            ),
-                          ),
-                        const SizedBox(height: 12),
-                        Text(
-                          bridge.readOnly
-                              ? 'Read-only Agent Deck source · local clock'
-                              : 'Codex account quota · local clock · read-only',
-                          style: const TextStyle(color: muted, fontSize: 11),
-                        ),
-                      ],
-                    ),
-                  ),
+                          observation,
+                          quota,
+                          now,
+                        )
+                      : _liveView(observation, status, quota),
                 ),
               ],
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _ambientView(
+    String clock,
+    String day,
+    String status,
+    MonitorObservation observation,
+    Widget quota,
+    DateTime now,
+  ) => Column(
+    children: [
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+        child: _activitySummary(observation, status),
+      ),
+      Expanded(
+        child: LayoutBuilder(
+          builder: (context, bounds) => SingleChildScrollView(
+            key: ValueKey(_page),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: bounds.maxHeight),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: switch (_page) {
+                      _AmbientPage.clock => Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              clock,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 116,
+                                height: 1,
+                                fontWeight: FontWeight.w500,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ),
+                          Text(
+                            day,
+                            style: const TextStyle(color: muted, fontSize: 20),
+                          ),
+                        ],
+                      ),
+                      _AmbientPage.quota => Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text(
+                            'Codex quota',
+                            style: TextStyle(fontSize: 20),
+                          ),
+                          const SizedBox(height: 8),
+                          if (!observation.fresh)
+                            const Text(
+                              'Quota may be out of date',
+                              style: TextStyle(color: Colors.amber),
+                            ),
+                          quota,
+                        ],
+                      ),
+                      _AmbientPage.credits => Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text(
+                            'OpenRouter',
+                            style: TextStyle(fontSize: 20),
+                          ),
+                          const SizedBox(height: 8),
+                          _creditsCard(_bridge.credits, now),
+                        ],
+                      ),
+                    },
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          IconButton(
+            tooltip: _rotationPaused
+                ? 'Resume ambient rotation'
+                : 'Pause ambient rotation',
+            onPressed: () => setState(() {
+              _rotationPaused = !_rotationPaused;
+              _ambientSeconds = 0;
+            }),
+            icon: Icon(
+              _rotationPaused ? Icons.play_arrow : Icons.pause,
+              color: muted,
+            ),
+          ),
+          Text(
+            '${_pages.indexOf(_page) + 1} / ${_pages.length}',
+            semanticsLabel:
+                'Ambient page ${_pages.indexOf(_page) + 1} of ${_pages.length}',
+            style: const TextStyle(color: muted),
+          ),
+          IconButton(
+            tooltip: 'Next ambient page',
+            onPressed: () => setState(_advancePage),
+            icon: const Icon(Icons.skip_next, color: muted),
+          ),
+        ],
+      ),
+    ],
+  );
+
+  Widget _activitySummary(
+    MonitorObservation observation,
+    String status,
+  ) => Text(
+    [
+      if (observation.attention > 0)
+        '${observation.attention} ${observation.fresh ? 'need attention' : 'last reported needing attention'}',
+      if ((observation.unknown || !observation.fresh) &&
+          observation.running > 0)
+        '${observation.running} ${observation.fresh ? 'running' : 'last reported running'}',
+      status,
+    ].join('  ·  '),
+    textAlign: TextAlign.center,
+    style: TextStyle(
+      color:
+          observation.attention > 0 || !observation.fresh || observation.unknown
+          ? Colors.amber
+          : cyan,
+      fontSize: 15,
+      fontWeight: FontWeight.w600,
+    ),
+  );
+
+  Widget _liveView(
+    MonitorObservation observation,
+    String status,
+    Widget quota,
+  ) {
+    final agents = (_bridge.snapshot?['agents'] as List? ?? [])
+        .whereType<Map>();
+    final attention = <Map>[];
+    final running = <Map>[];
+    final other = <Map>[];
+    for (final agent in agents) {
+      switch (agent['status']) {
+        case 'needs_attention' || 'error':
+          attention.add(agent);
+        case 'running' || 'working':
+          running.add(agent);
+        default:
+          other.add(agent);
+      }
+    }
+    final activity = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Agent activity', style: Theme.of(context).textTheme.titleLarge),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: _activitySummary(observation, status),
+        ),
+        if (_bridge.baseUrl.isEmpty)
+          const Text('Set up a monitor source', style: TextStyle(color: muted)),
+        if (_bridge.error.isNotEmpty)
+          Text(
+            _bridge.error,
+            style: const TextStyle(color: Colors.orangeAccent),
+          ),
+        const SizedBox(height: 10),
+        for (final agent in [...attention, ...running])
+          _agentCard(agent, observation.fresh),
+        if (other.isNotEmpty)
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: Text('Other visible chats (${other.length})'),
+            children: [
+              for (final agent in other) _agentCard(agent, observation.fresh),
+            ],
+          ),
+        Text(
+          '${_bridge.sourceLabel} · ${agents.length} visible chats',
+          style: const TextStyle(color: muted, fontSize: 12),
+        ),
+      ],
+    );
+    final limits = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Codex quota', style: Theme.of(context).textTheme.titleLarge),
+        if (!observation.fresh && _bridge.snapshot != null)
+          const Text(
+            'Quota may be out of date',
+            style: TextStyle(color: Colors.amber),
+          ),
+        const SizedBox(height: 6),
+        quota,
+        if (_bridge.readOnly && _bridge.baseUrl.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          _creditsCard(_bridge.credits, DateTime.now()),
+        ],
+      ],
+    );
+    return LayoutBuilder(
+      builder: (context, bounds) => SingleChildScrollView(
+        key: const ValueKey('live-dashboard'),
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
+        child: bounds.maxWidth >= 690
+            ? Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: activity),
+                  const SizedBox(width: 24),
+                  Expanded(child: limits),
+                ],
+              )
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [activity, const SizedBox(height: 18), limits],
+              ),
       ),
     );
   }
