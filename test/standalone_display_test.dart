@@ -325,6 +325,10 @@ void main() {
   testWidgets('a read-only source labels its own contract', (tester) async {
     SharedPreferences.setMockInitialValues({'standalone_display': true});
     final hid = MonitorHid();
+    const detail =
+        'The review is checking the integration tests. '
+        'The agent will report findings after inspecting the results. '
+        'The last test run finished successfully.';
     final bridge = MonitorBridge()
       ..kind = MonitorSourceKind.agentDeck
       ..baseUrl = 'https://agent-deck-lan.home.cmwen.dev:8444'
@@ -339,6 +343,7 @@ void main() {
             'name': 'Review PR',
             'status': 'running',
             'source': 't3code',
+            'detail': detail,
           },
         ],
         'codex': {'usage': null},
@@ -355,6 +360,24 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('BRIDGE CHATS · 1 visible'), findsNothing);
+    await tester.tap(find.text('Review PR'));
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    expect(dialog, findsOneWidget);
+    expect(
+      find.descendant(of: dialog, matching: find.text('Review PR')),
+      findsOneWidget,
+    );
+    expect(find.text('T3 Code · Running'), findsOneWidget);
+    final reportedDetail = find.descendant(
+      of: dialog,
+      matching: find.text(detail),
+    );
+    expect(tester.widget<Text>(reportedDetail).maxLines, isNull);
+    await tester.tap(find.widgetWithText(TextButton, 'Close'));
+    await tester.pumpAndSettle();
+    expect(dialog, findsNothing);
+    expect(find.text('Review PR'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     hid.dispose();
     bridge.dispose();

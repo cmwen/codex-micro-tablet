@@ -6,6 +6,8 @@ visible bridge chats. Attention stays prominent while other chats run. Stale and
 unavailable observations are labelled; empty results do not imply all desktop agents
 are idle. A quiet clock appears for fresh visible chats with no running/attention or
 unknown states; otherwise the clock is accompanied by an explicit activity warning.
+Tap a chat row to see its full reported detail, source, and status from the selected
+snapshot. The details dialog is local to the tablet.
 
 Codex 5-hour and weekly cards emphasize remaining quota, including matching progress
 bars and accessible remaining-value labels. Reset countdowns/exact local times stay
