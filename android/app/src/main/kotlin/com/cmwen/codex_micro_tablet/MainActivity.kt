@@ -66,6 +66,7 @@ class MainActivity : FlutterActivity() {
     private val usbAudioSupported = false
     private var usbMicRequested = false
     private var foreground = true
+    private var presence: TabletPresence? = null
     private val usb by lazy { UsbHidTransport(this, handler, object : UsbHidTransport.Listener {
         override fun onRegistered(accepted: Boolean) {
             if (transportMode != "usb") return
@@ -188,6 +189,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         transportMode = getSharedPreferences("hid", MODE_PRIVATE).getString("transport", "ble")?.takeIf { it in listOf("classic", "usb") } ?: "ble"
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        presence = TabletPresence(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "codex_micro/discovery").setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
@@ -580,6 +582,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == TabletPresence.REQUEST_PERMISSION) presence?.onPermissionResult()
         if (requestCode == BrokerBleScan.REQUEST_PERMISSION) brokerBle.onPermissionResult()
         if (requestCode == 430 && requested) {
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -602,6 +605,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onPause() {
+        presence?.stop()
         foreground = false
         discovery.stop()
         releaseAll("activity paused")
@@ -629,6 +633,7 @@ class MainActivity : FlutterActivity() {
     }
     override fun onResume() { super.onResume(); foreground = true; if (requested) startHid(false); emit() }
     override fun onDestroy() {
+        presence?.close()
         brokerBle.stop()
         requested = false
         releaseAll("activity destroyed")

@@ -3,6 +3,7 @@ import 'package:codex_micro_tablet/hid_service.dart';
 import 'package:codex_micro_tablet/main.dart';
 import 'package:codex_micro_tablet/openrouter_credits.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -197,6 +198,9 @@ void main() {
         };
       await tester.pumpWidget(MicroTabletApp(hid: hid, bridge: bridge));
       await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Show ambient display'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 / 2'), findsOneWidget);
       final settings = find.byTooltip('Monitor source');
       final localizations = MaterialLocalizations.of(tester.element(settings));
       final date = localizations.formatMediumDate(DateTime.now().toLocal());
@@ -218,6 +222,8 @@ void main() {
         tester.widget<Text>(clockAndDate).style?.fontSize,
         lessThanOrEqualTo(14),
       );
+      await tester.tap(find.byTooltip('Next ambient page'));
+      await tester.pumpAndSettle();
       expect(find.text('80% remaining').hitTestable(), findsOneWidget);
       expect(find.text('60% remaining').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -261,16 +267,22 @@ void main() {
       };
     await tester.pumpWidget(MicroTabletApp(hid: hid, bridge: bridge));
     await tester.pumpAndSettle();
+    expect(find.text('1 / 3'), findsOneWidget);
+    expect(find.text('Remaining credits · USD'), findsNothing);
+    await tester.pump(const Duration(seconds: 15));
+    expect(find.text('2 / 3'), findsOneWidget);
     expect(find.text('80% remaining').hitTestable(), findsOneWidget);
     expect(find.text('60% remaining').hitTestable(), findsOneWidget);
-    expect(find.text('Remaining credits · USD'), findsNothing);
     await tester.pump(const Duration(seconds: 15));
     expect(find.text('Remaining credits · USD').hitTestable(), findsOneWidget);
     expect(find.text(r'-$2.50'), findsOneWidget);
     await tester.tap(find.byTooltip('Pause ambient rotation'));
     await tester.pump(const Duration(seconds: 30));
     expect(find.text(r'-$2.50'), findsOneWidget);
-    await tester.tap(find.text('Codex quota'));
+    await tester.tap(find.byTooltip('Next ambient page'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 3'), findsOneWidget);
+    await tester.tap(find.byTooltip('Next ambient page'));
     await tester.pumpAndSettle();
     expect(find.text('80% remaining'), findsOneWidget);
     await tester.tap(find.byTooltip('Resume ambient rotation'));
@@ -288,6 +300,11 @@ void main() {
     );
     bridge.publish();
     await tester.pump();
+    expect(find.text('1 / 3'), findsOneWidget);
+    await tester.tap(find.byTooltip('Next ambient page'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Next ambient page'));
+    await tester.pumpAndSettle();
     expect(find.text(r'$0.00'), findsOneWidget);
     expect(find.text('Last known balance · updates delayed'), findsOneWidget);
 
@@ -296,7 +313,7 @@ void main() {
     ];
     bridge.publish();
     await tester.pump();
-    expect(find.text('Needs attention'), findsNWidgets(2));
+    expect(find.text('Needs attention'), findsOneWidget);
     expect(find.text('Review changes'), findsOneWidget);
     expect(find.text('OpenRouter'), findsNothing);
     bridge.snapshot!['agents'] = <dynamic>[];
@@ -307,16 +324,160 @@ void main() {
     bridge.publish();
     await tester.pump(const Duration(seconds: 15));
     expect(find.text('Some activity unknown'), findsOneWidget);
-    expect(find.text('OpenRouter'), findsNothing);
+    expect(find.text('Agent activity'), findsOneWidget);
     bridge.snapshot!['activity_observations'] = {
       'codex': observedAt,
       't3code': observedAt,
     };
     bridge.publish();
     await tester.pump();
-    expect(find.text('OpenRouter'), findsOneWidget);
-    expect(find.text('80% remaining'), findsOneWidget);
+    expect(find.text('1 / 3'), findsOneWidget);
+    expect(find.text('80% remaining'), findsNothing);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    hid.dispose();
+    bridge.dispose();
+  });
+
+  testWidgets('front camera opt-in drives the foreground display only', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'standalone_display': true});
+    final hid = MonitorHid();
+    final bridge = MonitorBridge()
+      ..baseUrl = 'http://localhost:1234'
+      ..status = 'Connected'
+      ..connected = true
+      ..lastUpdated = DateTime.now()
+      ..snapshot = {
+        'agents': [
+          {'name': 'Build app', 'status': 'running'},
+          {'name': 'Review changes', 'status': 'needs_attention'},
+        ],
+      };
+    const channel = MethodChannel('codex_micro/presence');
+    const codec = StandardMethodCodec();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final calls = <String>[];
+    var generation = 0;
+    String? permissionError = 'Camera permission was declined';
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      if (call.method == 'requestPermission') return permissionError;
+      if (call.method == 'start') {
+        generation = call.arguments['generation'] as int;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    Future<void> sample(bool present, {int? fromGeneration}) async {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        codec.encodeMethodCall(
+          MethodCall('sample', {
+            'generation': fromGeneration ?? generation,
+            'present': present,
+          }),
+        ),
+        (_) {},
+      );
+      await tester.pump();
+    }
+
+    Future<void> enable() async {
+      await tester.tap(find.byTooltip('Camera switching'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Enable camera switching'));
+      await tester.pumpAndSettle();
+    }
+
+    await tester.pumpWidget(MicroTabletApp(hid: hid, bridge: bridge));
+    await tester.pumpAndSettle();
+    expect(calls, isEmpty);
+    await enable();
+    expect(calls, ['requestPermission']);
+    expect(find.text('Camera permission was declined'), findsOneWidget);
+
+    permissionError = null;
+    await enable();
+    expect(calls, ['requestPermission', 'requestPermission', 'start']);
+    expect(find.text('Agent activity'), findsOneWidget);
+    final initialGeneration = generation;
+    await sample(false);
+    expect(find.text('1 / 2'), findsOneWidget);
+    expect(find.text('Review changes'), findsNothing);
+    expect(find.textContaining('1 need attention'), findsOneWidget);
+    await tester.tap(find.byTooltip('Next ambient page'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
+    await tester.tap(find.byTooltip('Show dashboard'));
+    await tester.pumpAndSettle();
+    expect(find.text('Agent activity'), findsOneWidget);
+    await tester.tap(find.byTooltip('Show ambient display'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2'), findsOneWidget);
+
+    await sample(true);
+    await tester.pump(const Duration(milliseconds: 500));
+    await sample(false);
+    await tester.pump(const Duration(milliseconds: 600));
+    await sample(false);
+    expect(find.text('Agent activity'), findsNothing);
+    await sample(true);
+    await tester.pump(const Duration(seconds: 1));
+    await sample(true);
+    expect(find.text('Agent activity'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Review changes')).dy,
+      lessThan(tester.getTopLeft(find.text('Build app')).dy),
+    );
+
+    await sample(false);
+    for (var i = 0; i < 5; i++) {
+      await tester.pump(const Duration(seconds: 2));
+      await sample(false);
+    }
+    expect(find.text('Agent activity'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await sample(false);
+    expect(find.text('1 / 2'), findsOneWidget);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    expect(calls.last, 'stop');
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(calls.last, 'start');
+    expect(generation, isNot(initialGeneration));
+    await sample(false, fromGeneration: initialGeneration);
+    expect(find.text('Agent activity'), findsOneWidget);
+    await sample(false);
+    expect(find.text('1 / 2'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    expect(calls.last, 'stop');
+    expect(find.text('Agent activity'), findsOneWidget);
+
+    expect(
+      (await SharedPreferences.getInstance()).getBool(
+        'standalone_camera_presence',
+      ),
+      true,
+    );
+    await tester.tap(find.byTooltip('Camera switching'));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Front camera stopped responding'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Turn off'));
+    await tester.pumpAndSettle();
+    expect(
+      (await SharedPreferences.getInstance()).getBool(
+        'standalone_camera_presence',
+      ),
+      false,
+    );
     await tester.pumpWidget(const SizedBox());
     hid.dispose();
     bridge.dispose();
@@ -350,16 +511,7 @@ void main() {
       };
     await tester.pumpWidget(MicroTabletApp(hid: hid, bridge: bridge));
     await tester.pumpAndSettle();
-    expect(find.text('AGENT DECK CHATS · 1 visible'), findsOneWidget);
-    expect(
-      find.text('Read-only Agent Deck snapshot of Codex and T3 Code.'),
-      findsOneWidget,
-    );
-    expect(
-      find.text('Read-only Agent Deck source · local clock'),
-      findsOneWidget,
-    );
-    expect(find.text('BRIDGE CHATS · 1 visible'), findsNothing);
+    expect(find.text('Agent Deck · 1 visible chats'), findsOneWidget);
     await tester.tap(find.text('Review PR'));
     await tester.pumpAndSettle();
     final dialog = find.byType(AlertDialog);
